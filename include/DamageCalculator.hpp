@@ -1,10 +1,29 @@
 #pragma once
-#include "Pokemon.hpp"
+
 #include "Move.hpp"
+#include "Pokemon.hpp"
+#include "Rng.hpp"
+
+namespace pokesim {
+
+struct DamageResult {
+    int damage = 0;
+    float effectiveness = 1.0f;
+    bool isCritical = false;
+};
 
 class DamageCalculator {
 public:
-    static int calculateDamage(const Pokemon& attacker, const Pokemon& defender, const Move& move, bool& isCritical, bool halveDefense = false);
-    
-    static int calculateConfusionDamage(const Pokemon& attacker);
+    static DamageResult calculateDamage(const Pokemon& attacker,
+                                        const Pokemon& defender,
+                                        const MoveSpec& move,
+                                        BattleRng& rng,
+                                        bool halveDefense = false) noexcept;
+
+    static int calculateConfusionDamage(const Pokemon& attacker, BattleRng& rng) noexcept;
+    static int expectedDamage(const Pokemon& attacker,
+                              const Pokemon& defender,
+                              const MoveSpec& move) noexcept;
 };
+
+} 

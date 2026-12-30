@@ -1,0 +1,66 @@
+name: PokeSim C++ CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu GCC (Debug + ASan/UBSan)
+            os: ubuntu-latest
+            cc: gcc
+            cxx: g++
+            build_type: Debug
+            sanitizers: "ON"
+          - name: Ubuntu Clang (Debug + ASan/UBSan)
+            os: ubuntu-latest
+            cc: clang
+            cxx: clang++
+            build_type: Debug
+            sanitizers: "ON"
+          - name: Ubuntu GCC (Release -O3)
+            os: ubuntu-latest
+            cc: gcc
+            cxx: g++
+            build_type: Release
+            sanitizers: "OFF"
+          - name: macOS Clang (Release -O3)
+            os: macos-latest
+            cc: clang
+            cxx: clang++
+            build_type: Release
+            sanitizers: "OFF"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DPOKESIM_BUILD_TESTS=ON \
+            -DPOKESIM_BUILD_BENCHMARKS=ON \
+            -DPOKESIM_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
+
+      - name: Build all targets
+        run: cmake --build build --parallel
+
+      - name: Run GoogleTest suite via CTest
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Smoke-test CLI and Benchmark binary
+        run: |
+          ./build/PokeSim --auto --p1 Charizard --p2 Mewtwo --ai greedy --seed 42
+          ./build/PokeSimBench --smoke

@@ -1,125 +1,207 @@
 #include "Pokemon.hpp"
-#include <iostream>
-#include <utility>
+#include <algorithm>
 
-Pokemon::Pokemon(std::string name, Type type1, Type type2, int maxHP, int attack, int defense, int specialStat, int speed)
-    : name(std::move(name)), type1(type1), type2(type2), level(50), maxHP(maxHP), currentHP(maxHP),
-      attack(attack), defense(defense), specialStat(specialStat), speed(speed), status(StatusCondition::NONE),
-      sleepTurns(0), rechargingState(false), chargingState(false), lockedMove(nullptr) {}
+namespace pokesim {
 
-// Basic Getters
-std::string Pokemon::getName() const { return name; }
-Type Pokemon::getType1() const { return type1; }
-Type Pokemon::getType2() const { return type2; }
-int Pokemon::getLevel() const { return level; }
-int Pokemon::getMaxHP() const { return maxHP; }
-int Pokemon::getCurrentHP() const { return currentHP; }
-int Pokemon::getAttack() const { return (status == StatusCondition::BURN) ? attack / 2 : attack; }
-int Pokemon::getDefense() const { return defense; }
-int Pokemon::getSpecialStat() const { return specialStat; }
-int Pokemon::getSpeed() const { return (status == StatusCondition::PARALYSIS) ? speed / 4 : speed; }
+namespace {
 
-std::vector<Move>& Pokemon::getMoves() { return knownMoves; }
-void Pokemon::addMove(const Move& move) { if (knownMoves.size() < 4) knownMoves.push_back(move); }
+constexpr uint16_t calcGen1HP(uint16_t baseHP, uint8_t level) noexcept {
+    return static_cast<uint16_t>(((2U * baseHP) * level) / 100U + level + 10U);
+}
 
-// HP Management
-void Pokemon::takeDamage(int amount) {
-    if (substituteHP > 0) {
-        substituteHP -= amount;
-        if (substituteHP <= 0) {
-            substituteHP = 0;
-            std::cout << name << "'s substitute broke!\n";
+constexpr uint16_t calcGen1Stat(uint16_t baseStat, uint8_t level) noexcept {
+    return static_cast<uint16_t>(((2U * baseStat) * level) / 100U + 5U);
+}
+
+}
+
+Pokemon::Pokemon(SpeciesId id, uint8_t level) noexcept
+    : speciesId_(id), level_(level < 1 ? 1 : (level > 100 ? 100 : level)) {
+    const SpeciesSpec& spec = getSpeciesSpec(id);
+    type1_ = spec.type1;
+    type2_ = spec.type2;
+    maxHP_ = calcGen1HP(spec.baseHP, level_);
+    currentHP_ = maxHP_;
+    attack_ = calcGen1Stat(spec.baseAttack, level_);
+    defense_ = calcGen1Stat(spec.baseDefense, level_);
+    specialStat_ = calcGen1Stat(spec.baseSpecial, level_);
+    speed_ = calcGen1Stat(spec.baseSpeed, level_);
+}
+
+int Pokemon::applyStageMultiplier(int baseValue, int8_t stage) noexcept {
+    const int s = std::clamp(static_cast<int>(stage), static_cast<int>(kMinStatStage), static_cast<int>(kMaxStatStage));
+    int scaled = baseValue;
+    if (s > 0) {
+        scaled = (baseValue * (2 + s)) / 2;
+    } else if (s < 0) {
+        scaled = (baseValue * 2) / (2 - s);
+    }
+    return std::max(1, scaled);
+}
+
+int Pokemon::effectiveAttack(bool ignoreStages) const noexcept {
+    int val = ignoreStages ? static_cast<int>(attack_)
+                           : applyStageMultiplier(static_cast<int>(attack_), statStage(StatStage::ATTACK));
+    if (status_ == StatusCondition::BURN) {
+        val = std::max(1, val / 2);
+    }
+    return val;
+}
+
+int Pokemon::effectiveDefense(bool ignoreStages) const noexcept {
+    return ignoreStages ? static_cast<int>(defense_)
+                        : applyStageMultiplier(static_cast<int>(defense_), statStage(StatStage::DEFENSE));
+}
+
+int Pokemon::effectiveSpecial(bool ignoreStages) const noexcept {
+    return ignoreStages ? static_cast<int>(specialStat_)
+                        : applyStageMultiplier(static_cast<int>(specialStat_), statStage(StatStage::SPECIAL));
+}
+
+int Pokemon::effectiveSpeed(bool ignoreStages) const noexcept {
+    int val = ignoreStages ? static_cast<int>(speed_)
+                           : applyStageMultiplier(static_cast<int>(speed_), statStage(StatStage::SPEED));
+    if (status_ == StatusCondition::PARALYSIS) {
+        val = std::max(1, val / 4);
+    }
+    return val;
+}
+
+bool Pokemon::addMove(const Move& move) noexcept {
+    if (moveCount_ >= kMaxMoves) {
+        return false;
+    }
+    moves_[moveCount_++] = move;
+    return true;
+}
+
+bool Pokemon::addMove(MoveId id) noexcept {
+    return addMove(MoveDatabase::getMove(id));
+}
+
+bool Pokemon::canUseMoveSlot(uint8_t slot) const noexcept {
+    if (slot >= moveCount_) {
+        return false;
+    }
+    if (isDisabled() && static_cast<int8_t>(slot) == disabledMoveSlot_) {
+        return false;
+    }
+    return moves_[slot].currentPP() > 0;
+}
+
+bool Pokemon::hasAnyUsableMove() const noexcept {
+    for (uint8_t i = 0; i < moveCount_; ++i) {
+        if (canUseMoveSlot(i)) {
+            return true;
         }
-        return;
     }
-    if (bideTurns > 0) bideDamageAmount += amount;
-    currentHP -= amount;
-    if (currentHP < 0) currentHP = 0;
-}
-void Pokemon::heal(int amount) { currentHP += amount; if (currentHP > maxHP) currentHP = maxHP; }
-void Pokemon::fullHeal() { currentHP = maxHP; status = StatusCondition::NONE; sleepTurns = 0; }
-void Pokemon::faint() { currentHP = 0; }
-bool Pokemon::isFainted() const { return currentHP == 0; }
-
-// Status Management
-StatusCondition Pokemon::getStatus() const { return status; }
-void Pokemon::setStatus(StatusCondition newStatus, int turns) {
-    if (status == StatusCondition::NONE || newStatus == StatusCondition::NONE) {
-        status = newStatus;
-        sleepTurns = (newStatus == StatusCondition::SLEEP) ? turns : 0;
-    }
-}
-int Pokemon::getSleepTurns() const { return sleepTurns; }
-void Pokemon::decrementSleepTurns() { if (sleepTurns > 0) sleepTurns--; }
-
-void Pokemon::applyEndOfTurnEffects() {
-    if (status == StatusCondition::BURN || status == StatusCondition::POISON) {
-        int damage = maxHP / 16;
-        takeDamage(damage == 0 ? 1 : damage);
-        std::cout << name << " is hurt by its condition! HP left: " << currentHP << "\n";
-    }
-    if (seeded) {
-        int damage = maxHP / 16;
-        takeDamage(damage == 0 ? 1 : damage);
-        std::cout << name << "'s health is sapped by Leech Seed!\n";
-    }
-    if (trapTurns > 0) {
-        takeDamage(maxHP / 16);
-        trapTurns--;
-        std::cout << name << " is trapped and hurt!\n";
-    }
+    return false;
 }
 
-// State Machine Locks
-bool Pokemon::isRecharging() const { return rechargingState; }
-void Pokemon::setRecharging(bool state) { rechargingState = state; }
-bool Pokemon::isCharging() const { return chargingState; }
-void Pokemon::setCharging(bool state, const Move* move) { chargingState = state; lockedMove = move; }
-const Move* Pokemon::getLockedMove() const { return lockedMove; }
-
-// Volatiles
-bool Pokemon::isThrashing() const { return thrashTurns > 0; }
-void Pokemon::startThrash(const Move* move, int turns) { lockedMove = move; thrashTurns = turns; }
-void Pokemon::decrementThrash() { if (thrashTurns > 0) thrashTurns--; }
-
-bool Pokemon::isConfused() const { return confusionTurns > 0; }
-void Pokemon::setConfused(bool state, int turns) { confusionTurns = state ? turns : 0; }
-void Pokemon::decrementConfusion() { if (confusionTurns > 0) confusionTurns--; }
-
-bool Pokemon::isBiding() const { return bideTurns > 0; }
-void Pokemon::startBide() { bideTurns = 2; bideDamageAmount = 0; }
-void Pokemon::decrementBide() { if (bideTurns > 0) bideTurns--; }
-int Pokemon::getBideTurns() const { return bideTurns; }
-int Pokemon::getBideDamage() const { return bideDamageAmount; }
-void Pokemon::clearBide() { bideTurns = 0; bideDamageAmount = 0; }
-
-bool Pokemon::isTrapped() const { return trapTurns > 0; }
-void Pokemon::startTrap(int turns) { trapTurns = turns; }
-bool Pokemon::isSeeded() const { return seeded; }
-void Pokemon::setSeed(bool state) { seeded = state; }
-bool Pokemon::isDisabled() const { return disableTurns > 0; }
-void Pokemon::applyDisable(int turns) { disableTurns = turns; }
-bool Pokemon::hasSubstitute() const { return substituteHP > 0; }
-void Pokemon::createSubstitute(int hp) { substituteHP = hp; }
-
-void Pokemon::transformInto(const Pokemon& target) {
-    type1 = target.getType1();
-    type2 = target.getType2();
-    attack = target.getAttack();
-    defense = target.getDefense();
-    specialStat = target.getSpecialStat();
-    speed = target.getSpeed();
-}
-
-const Move* Pokemon::getLastUsedMove() const { return lastUsedMove; }
-
-// Stat Stages
-void Pokemon::applyStatChange(StatStage stat, int stages) {
-    if (mistActive && stages < 0) {
-        std::cout << name << "'s Mist prevents stat drops!\n";
-        return;
+DamageOutcome Pokemon::takeDamage(int amount, bool bypassSubstitute) noexcept {
+    DamageOutcome out{};
+    if (amount <= 0 || isFainted()) {
+        return out;
     }
-    statStages[stat] += stages;
+
+    if (!bypassSubstitute && substituteHP_ > 0) {
+        out.hitSubstitute = true;
+        const int absorbed = std::min(amount, static_cast<int>(substituteHP_));
+        substituteHP_ = static_cast<uint16_t>(substituteHP_ - absorbed);
+        out.hpLost = absorbed;
+        if (substituteHP_ == 0) {
+            out.substituteBroke = true;
+        }
+        return out;
+    }
+
+    const int dealt = std::min(amount, static_cast<int>(currentHP_));
+    if (bideTurns_ > 0) {
+        const uint32_t sum = static_cast<uint32_t>(bideDamage_) + static_cast<uint32_t>(dealt);
+        bideDamage_ = static_cast<uint16_t>(std::min<uint32_t>(sum, 65535U));
+    }
+    currentHP_ = static_cast<uint16_t>(currentHP_ - dealt);
+    out.hpLost = dealt;
+    return out;
 }
-void Pokemon::resetStatStages() { statStages.clear(); }
-void Pokemon::setMist(bool state) { mistActive = state; }
+
+int Pokemon::heal(int amount) noexcept {
+    if (amount <= 0 || isFainted()) {
+        return 0;
+    }
+    const int missing = static_cast<int>(maxHP_) - static_cast<int>(currentHP_);
+    const int healed = std::min(amount, missing);
+    currentHP_ = static_cast<uint16_t>(currentHP_ + healed);
+    return healed;
+}
+
+void Pokemon::fullHeal() noexcept {
+    currentHP_ = maxHP_;
+    clearStatus();
+}
+
+bool Pokemon::setStatus(StatusCondition newStatus, uint8_t turns, bool toxic) noexcept {
+    if (newStatus == StatusCondition::NONE) {
+        clearStatus();
+        return true;
+    }
+    if (status_ != StatusCondition::NONE) {
+        return false;
+    }
+    status_ = newStatus;
+    sleepTurns_ = (newStatus == StatusCondition::SLEEP) ? turns : 0;
+    badlyPoisoned_ = (newStatus == StatusCondition::POISON) && toxic;
+    toxicCounter_ = 0;
+    return true;
+}
+
+void Pokemon::clearStatus() noexcept {
+    status_ = StatusCondition::NONE;
+    sleepTurns_ = 0;
+    badlyPoisoned_ = false;
+    toxicCounter_ = 0;
+}
+
+int8_t Pokemon::statStage(StatStage stat) const noexcept {
+    const auto idx = static_cast<std::size_t>(stat);
+    return idx < kStatStageCount ? statStages_[idx] : 0;
+}
+
+int8_t Pokemon::applyStatChange(StatStage stat, int8_t delta, bool fromOpponent) noexcept {
+    if (delta == 0) {
+        return 0;
+    }
+    if (fromOpponent && mistActive_ && delta < 0) {
+        return 0;
+    }
+    const auto idx = static_cast<std::size_t>(stat);
+    if (idx >= kStatStageCount) {
+        return 0;
+    }
+    const int prev = statStages_[idx];
+    const int next = std::clamp(prev + static_cast<int>(delta),
+                                static_cast<int>(kMinStatStage),
+                                static_cast<int>(kMaxStatStage));
+    statStages_[idx] = static_cast<int8_t>(next);
+    return static_cast<int8_t>(next - prev);
+}
+
+void Pokemon::resetStatStages() noexcept {
+    statStages_.fill(0);
+}
+
+void Pokemon::transformInto(const Pokemon& target) noexcept {
+    type1_ = target.type1_;
+    type2_ = target.type2_;
+    attack_ = target.attack_;
+    defense_ = target.defense_;
+    specialStat_ = target.specialStat_;
+    speed_ = target.speed_;
+    statStages_ = target.statStages_;
+    moveCount_ = target.moveCount_;
+    for (uint8_t i = 0; i < moveCount_; ++i) {
+        moves_[i] = Move(target.moves_[i].id(), 5);
+    }
+}
+
+}
